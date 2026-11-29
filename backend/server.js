@@ -986,51 +986,50 @@ app.get('/chat/messages', async (req, res) => {
   }
 });
 
-// Telegram shortcuts are configured privately in the production environment.
+// Private Telegram commands. Preserve the existing Telegram outbound alert pipeline.
+const TELEGRAM_SHORTCUTS = Object.freeze({
+  '/beside': 'my sister is beside me',
+  '/joshua': "call Joshua , I'm beside him",
+  '/call': 'call me now'
+});
 app.post('/telegram/chat-webhook', async (req, res) => {
-  const secret = process.env.TELEGRAM_WEBHOOK_SECRET;
-  const token = process.env.TELEGRAM_BOT_TOKEN;
-  const allowed = process.env.TELEGRAM_ALLOWED_USER_ID;
-  if (process.env.IS_PULL_REQUEST === 'true' || !secret || !token || !allowed ||
-      !process.env.TELEGRAM_CHAT_SHORTCUTS_JSON) return res.sendStatus(404);
+  const secret = String(process.env.TELEGRAM_WEBHOOK_SECRET || '');
+  const allowed = String(process.env.TELEGRAM_CHAT_ID || '');
+  // Render PR previews inherit production secrets: never receive or send real shortcuts.
+  if (process.env.IS_PULL_REQUEST === 'true' || !secret || !allowed) return res.sendStatus(404);
   const supplied = Buffer.from(req.get('X-Telegram-Bot-Api-Secret-Token') || '');
   const expected = Buffer.from(secret);
   if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected))
     return res.sendStatus(403);
-  const update = req.body;
-  const incoming = update?.message;
-  if (!Number.isSafeInteger(update?.update_id) || incoming?.chat?.type !== 'private' ||
-      String(incoming?.from?.id) !== allowed || String(incoming?.chat?.id) !== allowed ||
-      typeof incoming?.text !== 'string') return res.sendStatus(200);
+  const incoming = req.body?.message;
+  const updateId = req.body?.update_id;
+  if (!Number.isSafeInteger(updateId) || !incoming ||
+      incoming.chat?.type !== 'private' ||
+      String(incoming.from?.id) !== allowed || String(incoming.chat?.id) !== allowed ||
+      typeof incoming.text !== 'string') return res.sendStatus(200);
   const command = incoming.text.trim().toLowerCase();
-  if (!/^\/[a-z0-9_]+$/.test(command)) return res.sendStatus(200);
+  if (!Object.hasOwn(TELEGRAM_SHORTCUTS, command)) return res.sendStatus(200);
   try {
-    const shortcuts = JSON.parse(process.env.TELEGRAM_CHAT_SHORTCUTS_JSON);
-    if (!shortcuts || !Object.hasOwn(shortcuts, command)) return res.sendStatus(200);
-    const text = shortcuts[command];
-    if (typeof text !== 'string' || !text.trim() || text.length > 4000)
-      return res.sendStatus(200);
     const db = await getDatabase();
     const message = {
-      _id: 'telegram-shortcut:' + allowed + ':' + update.update_id,
+      _id: 'telegram-shortcut:' + allowed + ':' + updateId,
       id: crypto.randomUUID(),
       ownerId: 'terence',
       sender: APP_PEOPLE.terence.name,
-      text,
+      text: TELEGRAM_SHORTCUTS[command],
       createdAt: new Date()
     };
     try {
       await db.collection('chat_messages').insertOne(message);
     } catch (error) {
-      if (error.code === 11000) return res.sendStatus(200);
+      if (error.code === 11000) return res.sendStatus(200); // Telegram retry: no duplicate
       throw error;
     }
     try {
       await dispatchChatAlert(db, message);
     } catch {
-      console.error('Telegram shortcut chat alert failed');
+      console.error('Telegram shortcut chat notification failed');
     }
-    // Telegram supports replying to a webhook with a Bot API method.
     return res.json({ method: 'sendMessage', chat_id: incoming.chat.id, text: '✅ Sent' });
   } catch {
     console.error('Telegram shortcut processing failed');
