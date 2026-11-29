@@ -991,7 +991,7 @@ app.post('/telegram/chat-webhook', async (req, res) => {
   const secret = String(process.env.TELEGRAM_WEBHOOK_SECRET || '');
   const allowed = String(process.env.TELEGRAM_CHAT_ID || '');
   // Render PR previews inherit production secrets: never receive or send real shortcuts.
-  if (process.env.IS_PULL_REQUEST === 'true' || !secret || !allowed) return res.sendStatus(404);
+  if (process.env.IS_PULL_REQUEST === 'true' || process.env.TELEGRAM_SHORTCUTS_ENABLE !== 'true' || !secret || !allowed) return res.sendStatus(404);
   const supplied = Buffer.from(req.get('X-Telegram-Bot-Api-Secret-Token') || '');
   const expected = Buffer.from(secret);
   if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected))
@@ -1513,10 +1513,39 @@ app.delete('/notes/:id', async (req, res) => {
   }
 });
 
+async function registerTelegramShortcutWebhook() {
+  if (process.env.IS_PULL_REQUEST === 'true' || process.env.TELEGRAM_SHORTCUTS_ENABLE !== 'true') return;
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  const secret = process.env.TELEGRAM_WEBHOOK_SECRET;
+  const url = 'https://sliderapp.onrender.com/telegram/chat-webhook';
+  if (!token || !secret || !process.env.TELEGRAM_CHAT_ID) return;
+  try {
+    const api = async (method, body) => {
+      const response = await fetch('https://api.telegram.org/bot' + token + '/' + method, {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify(body), signal: AbortSignal.timeout(15000)
+      });
+      const result = await response.json();
+      if (!response.ok || !result.ok) throw Error('Telegram API rejected request');
+      return result.result;
+    };
+    const current = await api('getWebhookInfo', {});
+    if (current.url && current.url !== url) {
+      console.warn('Telegram shortcuts: existing different webhook preserved');
+      return;
+    }
+    await api('setWebhook', {url, secret_token: secret, allowed_updates:['message'], drop_pending_updates:false});
+    console.info('Telegram shortcuts webhook registered');
+  } catch {
+    console.error('Telegram shortcuts webhook registration failed');
+  }
+}
+
 if (require.main === module) {
   startBackgroundTasks();
   app.listen(port, () => {
     console.log(`Backend Server running on port ${port}`);
+    void registerTelegramShortcutWebhook();
   });
 }
 
