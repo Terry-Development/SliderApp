@@ -987,11 +987,6 @@ app.get('/chat/messages', async (req, res) => {
 });
 
 // Private Telegram commands. Preserve the existing Telegram outbound alert pipeline.
-const TELEGRAM_SHORTCUTS = Object.freeze({
-  '/beside': 'my sister is beside me',
-  '/joshua': "call Joshua , I'm beside him",
-  '/call': 'call me now'
-});
 app.post('/telegram/chat-webhook', async (req, res) => {
   const secret = String(process.env.TELEGRAM_WEBHOOK_SECRET || '');
   const allowed = String(process.env.TELEGRAM_CHAT_ID || '');
@@ -1008,15 +1003,18 @@ app.post('/telegram/chat-webhook', async (req, res) => {
       String(incoming.from?.id) !== allowed || String(incoming.chat?.id) !== allowed ||
       typeof incoming.text !== 'string') return res.sendStatus(200);
   const command = incoming.text.trim().toLowerCase();
-  if (!Object.hasOwn(TELEGRAM_SHORTCUTS, command)) return res.sendStatus(200);
   try {
+    const shortcuts = JSON.parse(process.env.TELEGRAM_CHAT_SHORTCUTS_JSON || '{}');
+    if (!shortcuts || !Object.hasOwn(shortcuts, command) || !/^\/[a-z0-9_]+$/.test(command)) return res.sendStatus(200);
+    const text = shortcuts[command];
+    if (typeof text !== 'string' || !text.trim() || text.length > 4000) return res.sendStatus(200);
     const db = await getDatabase();
     const message = {
       _id: 'telegram-shortcut:' + allowed + ':' + updateId,
       id: crypto.randomUUID(),
       ownerId: 'terence',
       sender: APP_PEOPLE.terence.name,
-      text: TELEGRAM_SHORTCUTS[command],
+      text,
       createdAt: new Date()
     };
     try {
