@@ -7,6 +7,14 @@ const path = require('path');
 const crypto = require('crypto');
 const { dispatchChatAlert } = require('./utils/chatNotifications');
 const {
+  WEBHOOK_PATH,
+  SHORTCUT_ID_PREFIX,
+  shortcutConfig,
+  validWebhookSecret,
+  shortcutMessage,
+  registerTelegramShortcutWebhook
+} = require('./utils/telegramShortcuts');
+const {
   MAX_CHAT_IMAGE_BYTES,
   CHAT_REACTIONS,
   CHAT_IMAGE_MIMES,
@@ -973,7 +981,7 @@ app.get('/chat/messages', async (req, res) => {
     const requestedLimit = Number.parseInt(req.query.limit, 10);
     const limit = Number.isFinite(requestedLimit) ? Math.min(Math.max(requestedLimit, 1), 500) : 200;
     const messages = await db.collection('chat_messages')
-      .find({})
+      .find({ deletedAt: { $exists: false } })
       .sort({ createdAt: -1 })
       .limit(limit)
       .toArray();
@@ -983,6 +991,46 @@ app.get('/chat/messages', async (req, res) => {
   } catch (err) {
     console.error('Get Chat Messages Error:', err);
     res.status(500).json({ error: 'Failed to fetch chat messages' });
+  }
+});
+
+function newChatMessage(ownerId, text, image = null) {
+  return {
+    id: crypto.randomUUID(),
+    ownerId,
+    sender: APP_PEOPLE[ownerId].name,
+    text,
+    ...(image ? { image } : {}),
+    createdAt: new Date()
+  };
+}
+
+app.post(WEBHOOK_PATH, async (req, res) => {
+  const config = shortcutConfig();
+  if (!config?.enabled) return res.sendStatus(404);
+  if (!validWebhookSecret(req.get('X-Telegram-Bot-Api-Secret-Token'), config.secret)) {
+    return res.sendStatus(403);
+  }
+  const shortcut = shortcutMessage(req.body, config);
+  if (!shortcut) return res.sendStatus(200);
+
+  try {
+    const db = await getDatabase();
+    const message = { ...newChatMessage('terence', shortcut.text), _id: shortcut._id };
+    try {
+      await db.collection('chat_messages').insertOne(message);
+    } catch (error) {
+      if (error.code === 11000) return res.sendStatus(200);
+      throw error;
+    }
+    // Acknowledge storage promptly. Use the normal best-effort push pipeline.
+    res.json({ method: 'sendMessage', chat_id: shortcut.chatId, text: '✅ Sent' });
+    void dispatchChatAlert(db, message).catch(() => {
+      console.error('Telegram shortcut chat notification failed');
+    });
+  } catch {
+    console.error('Telegram shortcut processing failed');
+    res.sendStatus(500);
   }
 });
 
@@ -1008,14 +1056,7 @@ app.post('/chat/messages', requireChatIdentity, parseChatImage, async (req, res)
       };
     }
     const db = await getDatabase();
-    const message = {
-      id: crypto.randomUUID(),
-      ownerId,
-      sender: APP_PEOPLE[ownerId].name,
-      text,
-      ...(image ? { image } : {}),
-      createdAt: new Date()
-    };
+    const message = newChatMessage(ownerId, text, image);
 
     await db.collection('chat_messages').insertOne(message);
     messageSaved = true;
@@ -1093,8 +1134,13 @@ app.delete('/chat/messages/:id', async (req, res) => {
     if (!message) {
       return res.status(404).json({ error: 'Message not found or it belongs to the other person' });
     }
-    const result = await collection.deleteOne({ id: req.params.id, ownerId });
-    if (!result.deletedCount) {
+    const filter = { id: req.params.id, ownerId };
+    // Keep only the deduplication key after deleting a Telegram message.
+    const isShortcut = typeof message._id === 'string' && message._id.startsWith(SHORTCUT_ID_PREFIX);
+    const removed = isShortcut
+      ? (await collection.replaceOne(filter, { _id: message._id, deletedAt: new Date() })).modifiedCount
+      : (await collection.deleteOne(filter)).deletedCount;
+    if (!removed) {
       return res.status(404).json({ error: 'Message not found or it belongs to the other person' });
     }
     const imageId = message.image?.publicId;
@@ -1468,6 +1514,7 @@ if (require.main === module) {
   startBackgroundTasks();
   app.listen(port, () => {
     console.log(`Backend Server running on port ${port}`);
+    void registerTelegramShortcutWebhook();
   });
 }
 
