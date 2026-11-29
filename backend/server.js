@@ -999,6 +999,7 @@ app.post('/telegram/chat-webhook', async (req, res) => {
   const incoming = req.body?.message;
   const updateId = req.body?.update_id;
   if (!Number.isSafeInteger(updateId) || !incoming ||
+      !Number.isSafeInteger(incoming.date) || Math.abs(Date.now()/1000 - incoming.date) > 900 ||
       incoming.chat?.type !== 'private' ||
       String(incoming.from?.id) !== allowed || String(incoming.chat?.id) !== allowed ||
       typeof incoming.text !== 'string') return res.sendStatus(200);
@@ -1529,13 +1530,23 @@ async function registerTelegramShortcutWebhook() {
       if (!response.ok || !result.ok) throw Error('Telegram API rejected request');
       return result.result;
     };
-    const current = await api('getWebhookInfo', {});
-    if (current.url && current.url !== url) {
-      console.warn('Telegram shortcuts: existing different webhook preserved');
-      return;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        const current = await api('getWebhookInfo', {});
+        if (current.url && current.url !== url) {
+          console.warn('Telegram shortcuts: existing different webhook preserved');
+          return;
+        }
+        await api('setWebhook', {url, secret_token: secret, allowed_updates:['message'], drop_pending_updates:false});
+        const verified = await api('getWebhookInfo', {});
+        if (verified.url !== url) throw Error('Webhook verification failed');
+        console.info('Telegram shortcuts webhook registered and verified');
+        return;
+      } catch (error) {
+        if (attempt === 3) throw error;
+        await new Promise(resolve => setTimeout(resolve, 2000 * (attempt + 1)));
+      }
     }
-    await api('setWebhook', {url, secret_token: secret, allowed_updates:['message'], drop_pending_updates:false});
-    console.info('Telegram shortcuts webhook registered');
   } catch {
     console.error('Telegram shortcuts webhook registration failed');
   }
