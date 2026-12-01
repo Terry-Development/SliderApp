@@ -270,9 +270,9 @@ async function sendPushToJessy(db, message, sendNotification = webpush.sendNotif
 
   const payload = JSON.stringify({
     title: 'SliderApp Chat',
-    body: \`\${message.sender}: \${chatNotificationPreview(message)}\`,
+    body: message.sender + ': ' + chatNotificationPreview(message),
     url: '/chat',
-    tag: \`sliderapp-chat-\${message.id}\`
+    tag: 'sliderapp-chat-' + message.id
   });
 
   const outcomes = await Promise.all(subscriptions.map(async (subscription) => {
