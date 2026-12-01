@@ -232,35 +232,95 @@ async function sendDiscreetTelegramToTerence(db, config, send = sendViaTelegram,
   return { channel: 'telegram', status: 'submitted', messageId: result?.messageId ?? null };
 }
 
-async function sendPushToJessy(db, message) {
+function pushErrorDetails(error) {
+  const safeType = /^[A-Za-z]{1,40}$/.test(error?.name || '') ? error.name : 'Error';
+  const details = { type: safeType };
+  if (Number.isInteger(error?.statusCode)) details.httpStatus = error.statusCode;
+  if (error?.code && /^[A-Z0-9_]{1,40}$/.test(String(error.code))) {
+    details.errorCode = String(error.code);
+  }
+
+  const message = String(error?.message || '');
+  if (error?.statusCode === 404 || error?.statusCode === 410) {
+    details.reason = 'subscription-expired';
+  } else if (error?.statusCode === 401 || error?.statusCode === 403) {
+    details.reason = 'provider-auth-rejected';
+  } else if (error?.statusCode === 429) {
+    details.reason = 'provider-rate-limited';
+  } else if (Number.isInteger(error?.statusCode) && error.statusCode >= 500) {
+    details.reason = 'provider-unavailable';
+  } else if (/vapid/i.test(message)) {
+    details.reason = 'vapid-configuration';
+  } else if (/network|fetch|timeout|socket|connect|dns/i.test(message)) {
+    details.reason = 'network';
+  } else {
+    details.reason = 'provider-error';
+  }
+  return details;
+}
+
+async function sendPushToJessy(db, message, sendNotification = webpush.sendNotification) {
   const collection = db.collection('subscriptions');
   // Reminder-only subscribers do not get chat alerts. Jessy must opt in.
   const subscriptions = await collection.find({ ownerId: 'partner' }).toArray();
-  if (!subscriptions.length) return { channel: 'push', attempted: 0, delivered: 0 };
+  if (!subscriptions.length) {
+    console.warn('Chat push skipped', JSON.stringify({ reason: 'no-active-jessy-subscriptions' }));
+    return { channel: 'push', attempted: 0, delivered: 0, failed: 0, staleRemoved: 0 };
+  }
 
   const payload = JSON.stringify({
     title: 'SliderApp Chat',
-    body: `${message.sender}: ${chatNotificationPreview(message)}`,
+    body: \`\${message.sender}: \${chatNotificationPreview(message)}\`,
     url: '/chat',
-    tag: `sliderapp-chat-${message.id}`
+    tag: \`sliderapp-chat-\${message.id}\`
   });
 
-  const results = await Promise.allSettled(subscriptions.map(async (subscription) => {
+  const outcomes = await Promise.all(subscriptions.map(async (subscription) => {
     try {
-      await webpush.sendNotification(subscription, payload);
+      await sendNotification(subscription, payload);
+      return { status: 'fulfilled' };
     } catch (error) {
+      const details = pushErrorDetails(error);
+      let staleRemoved = false;
+      let staleRemovalFailed = false;
       if (error.statusCode === 404 || error.statusCode === 410) {
-        await collection.deleteOne({ endpoint: subscription.endpoint, ownerId: 'partner' });
+        try {
+          await collection.deleteOne({ endpoint: subscription.endpoint, ownerId: 'partner' });
+          staleRemoved = true;
+        } catch {
+          staleRemovalFailed = true;
+        }
       }
-      throw error;
+      return { status: 'rejected', error: details, staleRemoved, staleRemovalFailed };
     }
   }));
 
-  return {
-    channel: 'push',
+  const delivered = outcomes.filter((item) => item.status === 'fulfilled').length;
+  const failed = outcomes.length - delivered;
+  const staleRemoved = outcomes.filter((item) => item.staleRemoved).length;
+  const staleRemovalFailed = outcomes.filter((item) => item.staleRemovalFailed).length;
+  const failureCounts = {};
+  for (const outcome of outcomes) {
+    if (outcome.status !== 'rejected') continue;
+    const key = \`\${outcome.error.reason}:\${outcome.error.httpStatus ?? 'none'}\`;
+    failureCounts[key] = (failureCounts[key] || 0) + 1;
+  }
+
+  const summary = {
     attempted: subscriptions.length,
-    delivered: results.filter((item) => item.status === 'fulfilled').length
+    delivered,
+    failed,
+    staleRemoved,
+    ...(staleRemovalFailed ? { staleRemovalFailed } : {}),
+    ...(failed ? { failures: failureCounts } : {})
   };
+  if (failed) {
+    console.error('Chat push delivery failed', JSON.stringify(summary));
+  } else {
+    console.info('Chat push delivery succeeded', JSON.stringify(summary));
+  }
+
+  return { channel: 'push', attempted: subscriptions.length, delivered, failed, staleRemoved };
 }
 
 async function sendDiscreetEmailToTerence(db, send = sendViaAppsScript) {
@@ -348,5 +408,6 @@ module.exports = {
   sendDiscreetTelegramToTerence,
   sendDiscreetEmailToTerence,
   sendAlertToTerence,
+  sendPushToJessy,
   dispatchChatAlert
 };
