@@ -13,6 +13,7 @@ const {
   sendDiscreetTelegramToTerence,
   sendDiscreetEmailToTerence,
   sendAlertToTerence,
+  sendPushToJessy,
   dispatchChatAlert
 } = require('../utils/chatNotifications');
 
@@ -370,4 +371,71 @@ test('legacy unnamed reminder subscriptions never receive Jessy chat pushes', as
   });
   assert.deepEqual(filter, { ownerId: 'partner' });
   assert.deepEqual(result, { channel: 'push', attempted: 0, delivered: 0 });
+});
+
+
+test('chat push reports provider failures and removes expired Jessy subscriptions', async () => {
+  const records = [
+    { endpoint: 'https://push.example/expired', keys: { p256dh: 'a', auth: 'b' }, ownerId: 'partner' },
+    { endpoint: 'https://push.example/valid', keys: { p256dh: 'c', auth: 'd' }, ownerId: 'partner' }
+  ];
+  const deleted = [];
+  const db = {
+    collection(name) {
+      assert.equal(name, 'subscriptions');
+      return {
+        find(query) {
+          assert.deepEqual(query, { ownerId: 'partner' });
+          return { toArray: async () => records };
+        },
+        async deleteOne(query) { deleted.push(query); }
+      };
+    }
+  };
+  const previousError = console.error;
+  const logs = [];
+  console.error = (...parts) => logs.push(parts.join(' '));
+  try {
+    const result = await sendPushToJessy(db,
+      { id: 'm1', sender: 'Terence', text: 'private text must not be logged' },
+      async subscription => {
+        if (subscription.endpoint.endsWith('expired')) {
+          throw Object.assign(new Error('provider says gone'), { statusCode: 410 });
+        }
+      });
+    assert.deepEqual(result, {
+      channel: 'push', attempted: 2, delivered: 1, failed: 1, staleRemoved: 1
+    });
+    assert.deepEqual(deleted, [{
+      endpoint: 'https://push.example/expired', ownerId: 'partner'
+    }]);
+    assert.match(logs.join('\n'), /Chat push delivery failed/);
+    assert.match(logs.join('\n'), /subscription-expired/);
+    assert.doesNotMatch(logs.join('\n'), /private text must not be logged|push\.example/);
+  } finally {
+    console.error = previousError;
+  }
+});
+
+test('chat push reports missing Jessy subscription without exposing device data', async () => {
+  const db = {
+    collection(name) {
+      assert.equal(name, 'subscriptions');
+      return { find: () => ({ toArray: async () => [] }) };
+    }
+  };
+  const previousWarn = console.warn;
+  const logs = [];
+  console.warn = (...parts) => logs.push(parts.join(' '));
+  try {
+    assert.deepEqual(await sendPushToJessy(db, {
+      id: 'm2', sender: 'Terence', text: 'private'
+    }, async () => { throw new Error('must not send'); }), {
+      channel: 'push', attempted: 0, delivered: 0, failed: 0, staleRemoved: 0
+    });
+    assert.match(logs.join('\n'), /no-active-jessy-subscriptions/);
+    assert.doesNotMatch(logs.join('\n'), /private/);
+  } finally {
+    console.warn = previousWarn;
+  }
 });
