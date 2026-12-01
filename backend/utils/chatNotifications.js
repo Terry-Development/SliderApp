@@ -302,7 +302,7 @@ async function sendPushToJessy(db, message, sendNotification = webpush.sendNotif
   const failureCounts = {};
   for (const outcome of outcomes) {
     if (outcome.status !== 'rejected') continue;
-    const key = \`\${outcome.error.reason}:\${outcome.error.httpStatus ?? 'none'}\`;
+    const key = outcome.error.reason + ':' + (outcome.error.httpStatus ?? 'none');
     failureCounts[key] = (failureCounts[key] || 0) + 1;
   }
 
