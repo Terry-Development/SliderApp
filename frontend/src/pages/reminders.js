@@ -139,12 +139,33 @@ export default function Reminders() {
                 body: JSON.stringify(subscription)
             });
 
-            if (res.ok) {
-                alert('Success! Notifications enabled.');
-                window.location.reload(); // Reload to refresh state
-            } else {
-                alert('Server failed to save subscription. Check Vercel/Render logs.');
+            if (!res.ok) {
+                const data = await res.json().catch(() => ({}));
+                throw new Error(data.error || 'Server failed to save subscription.');
             }
+
+            // Reminder subscriptions are shared with Chat on this browser.
+            // Re-subscribing replaces the endpoint, so restore Jessy's chat
+            // ownership for the new endpoint when this browser is selected as Jessy.
+            const selectedIdentity = localStorage.getItem('sliderapp_person');
+            if (selectedIdentity === 'partner') {
+                const chatResponse = await fetch(`${API_URL}/chat/subscribe`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-admin-password': localStorage.getItem('admin_password') || '',
+                        'x-user-id': 'partner'
+                    },
+                    body: JSON.stringify(subscription)
+                });
+                if (!chatResponse.ok) {
+                    const data = await chatResponse.json().catch(() => ({}));
+                    throw new Error(data.error || 'Reminder alerts were saved, but Chat alerts could not be restored.');
+                }
+            }
+
+            alert('Success! Notifications enabled.');
+            window.location.reload(); // Reload to refresh state
 
         } catch (error) {
             console.error('Failed to subscribe:', error);

@@ -156,9 +156,20 @@ export default function ChatPage() {
                     headers: personHeaders('partner', true),
                     body: JSON.stringify({ endpoint: subscription.endpoint })
                 });
-                if (!response.ok) return;
-                const data = await response.json();
-                if (!cancelled) setPushEnabled(Boolean(data.enabled));
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) {
+                    throw new Error(data.error || `Notification status check failed (HTTP ${response.status})`);
+                }
+                if (!cancelled) {
+                    setPushEnabled(Boolean(data.enabled));
+                    if (data.vapidConfigured === false) {
+                        setPushMessage('Chat push is currently unavailable because the server push configuration is incomplete. Please contact the app administrator.');
+                    } else if (!data.enabled) {
+                        setPushMessage('Chat alerts are not registered on this device. Select Enable alerts to restore them.');
+                    } else {
+                        setPushMessage('');
+                    }
+                }
             } catch (err) {
                 console.warn('Unable to check chat alert status:', err);
             }

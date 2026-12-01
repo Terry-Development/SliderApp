@@ -4,7 +4,8 @@ import withPWAInit from 'next-pwa';
 // explicitly mapped backend must fail closed instead of using production data.
 const previewBackends = {
   'feature/discreet-chat-alerts-20261015': 'https://sliderapp-pr-2.onrender.com',
-  'feature/chat-seen-reactions-photos-20261026': 'https://sliderapp-pr-4.onrender.com'
+  'feature/chat-seen-reactions-photos-20261026': 'https://sliderapp-pr-4.onrender.com',
+  'fix/chat-push-subscription-preservation-20261201': 'https://sliderapp-pr-7.onrender.com'
 };
 const isVercelPreview = process.env.VERCEL_ENV === 'preview';
 

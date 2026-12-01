@@ -374,16 +374,34 @@ const cron = require('node-cron');
 // Remove fs/path usages in logic, but still imported for file streams maybe
 const { readJson, writeJson } = require('./utils/CloudinaryStorage');
 
-// VAPID Config
+// VAPID Config. Keep the API online if push configuration is missing or
+// malformed, but make the failure explicit and visible in safe diagnostics.
 const publicVapidKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
 const privateVapidKey = process.env.VAPID_PRIVATE_KEY;
+let vapidConfigured = false;
 
 if (publicVapidKey && privateVapidKey) {
-  webpush.setVapidDetails(
-    'mailto:test@test.com',
-    publicVapidKey,
-    privateVapidKey
-  );
+  try {
+    webpush.setVapidDetails(
+      'mailto:test@test.com',
+      publicVapidKey,
+      privateVapidKey
+    );
+    vapidConfigured = true;
+    console.info('Web Push VAPID configuration loaded', JSON.stringify({
+      publicKeyConfigured: true,
+      privateKeyConfigured: true
+    }));
+  } catch (error) {
+    console.error('Web Push VAPID configuration invalid', JSON.stringify({
+      type: /^[A-Za-z]{1,40}$/.test(error?.name || '') ? error.name : 'Error'
+    }));
+  }
+} else {
+  console.error('Web Push VAPID configuration incomplete', JSON.stringify({
+    publicKeyConfigured: Boolean(publicVapidKey),
+    privateKeyConfigured: Boolean(privateVapidKey)
+  }));
 }
 
 // Data Stores (Cloudinary Public IDs) - Legacy local files
@@ -897,7 +915,12 @@ app.post('/chat/notification-status', async (req, res) => {
     const existing = await db.collection('subscriptions').findOne({
       endpoint, ownerId: 'partner'
     });
-    res.json({ enabled: Boolean(existing) });
+    res.json({
+      enabled: Boolean(existing),
+      vapidConfigured,
+      publicKeyConfigured: Boolean(publicVapidKey),
+      privateKeyConfigured: Boolean(privateVapidKey)
+    });
   } catch (error) {
     res.status(500).json({ error: 'Could not check notification status' });
   }
